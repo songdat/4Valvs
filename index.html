@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบควบคุมก๊อกน้ำอัตโนมัติ (4 วาล์ว) - ESP8266</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Sarabun & Inter for crisp Thai & English typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Sarabun', 'Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        slate: {
+                            850: '#151e2e',
+                            950: '#0b1120',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Custom styling for tactile buttons, glowing LED indicators, and smooth animations */
+        body {
+            background-color: #0b1120;
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(16, 185, 129, 0.08) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(56, 189, 248, 0.08) 0px, transparent 50%);
+            min-height: 100vh;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Limit Switch Glowing Effect */
+        .ls-inactive {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            color: #475569;
+            box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
+        }
+
+        .ls-active {
+            background-color: #059669;
+            border: 1px solid #34d399;
+            color: #ffffff;
+            box-shadow: 0 0 14px rgba(16, 185, 129, 0.75), inset 0 1px 2px rgba(255, 255, 255, 0.4);
+        }
+
+        /* LED Dot inside Limit Switch */
+        .led-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 9999px;
+            transition: all 0.25s ease;
+        }
+        .ls-inactive .led-dot {
+            background-color: #334155;
+        }
+        .ls-active .led-dot {
+            background-color: #a7f3d0;
+            box-shadow: 0 0 8px #a7f3d0;
+        }
+
+        /* Prevent text selection on press-and-hold manual buttons */
+        .no-select {
+            user-select: none;
+            -webkit-user-select: none;
+            -touch-callout: none;
+        }
+
+        /* Subtle pulse for active motor state */
+        @keyframes motor-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.65; }
+        }
+        .motor-running {
+            animation: motor-pulse 0.8s infinite ease-in-out;
+        }
+
+        /* Water flow shimmer on progress bar */
+        .progress-shimmer {
+            background: linear-gradient(90deg, #0284c7 0%, #38bdf8 50%, #0ea5e9 100%);
+            background-size: 200% 100%;
+            animation: shimmer 2s linear infinite;
+        }
+        @keyframes shimmer {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+    </style>
+</head>
+<body class="text-slate-100 antialiased selection:bg-sky-500/30 selection:text-sky-200">
+
+    <!-- Toast Notification Container (Replaces alert()) -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none"></div>
+
+    <!-- Main Container -->
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+        <!-- Header Section -->
+        <header class="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-4 sm:p-5 mb-6 shadow-xl">
+            <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                
+                <!-- Title & Hardware Badge -->
+                <div class="flex items-start sm:items-center gap-3.5">
+                    <div class="w-12 h-12 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-sky-500/20 shrink-0">
+                        <i class="fa-solid fa-faucet-drip text-white text-xl"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                            ระบบควบคุมก๊อกน้ำอัตโนมัติ (4 วาล์ว)
+                        </h1>
+                        <p class="text-xs sm:text-sm text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span><i class="fa-solid fa-microchip text-sky-400 mr-1"></i>ESP8266 Wemos D1 Mini</span>
+                            <span class="text-slate-600">•</span>
+                            <span>MCP23017 (I2C)</span>
+                            <span class="text-slate-600">•</span>
+                            <span>2× L298N</span>
+                            <span class="text-slate-600">•</span>
+                            <span class="text-emerald-400"><i class="fa-solid fa-battery-three-quarters mr-1"></i>3.7V 18650</span>
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Right Controls: Mode Toggle, IP Input, STOP ALL -->
+                <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                    
+                    <!-- Connection Mode Toggle Badge -->
+                    <button id="mode-toggle-btn" onclick="toggleConnectionMode()" 
+                        class="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-all duration-200 cursor-pointer bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20">
+                        <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+                        <span id="mode-label">โหมดจำลอง (Demo)</span>
+                    </button>
+
+                    <!-- ESP8266 IP Address Input -->
+                    <div class="flex items-center bg-slate-950 border border-slate-700/80 rounded-xl px-2.5 py-1.5 focus-within:border-sky-500 focus-within:ring-1 focus-within:ring-sky-500/50 transition-all">
+                        <span class="text-xs text-slate-500 mr-1.5 select-none">http://</span>
+                        <input id="esp-ip-input" type="text" value="192.168.1.100" placeholder="192.168.1.xxx"
+                            class="bg-transparent text-xs sm:text-sm text-slate-200 w-28 sm:w-32 focus:outline-none font-mono"
+                            title="ใส่ IP Address ของ ESP8266 เมื่อใช้งานจริง">
+                        <button onclick="saveAndTestIP()" title="ทดสอบการเชื่อมต่อ / ดึงสถานะ"
+                            class="ml-1.5 p-1 text-slate-400 hover:text-sky-400 transition-colors">
+                            <i class="fa-solid fa-rotate text-xs"></i>
+                        </button>
+                    </div>
+
+                    <!-- Emergency STOP ALL Button -->
+                    <button onclick="emergencyStopAll()" 
+                        class="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 active:scale-95 text-white font-semibold text-xs sm:text-sm shadow-lg shadow-red-600/30 border border-red-400/30 transition-all cursor-pointer">
+                        <i class="fa-solid fa-hand text-sm"></i>
+                        <span>หยุดทั้งหมด (STOP ALL)</span>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Quick Status Summary Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-5 px-1 text-xs sm:text-sm text-slate-400">
+            <div class="flex items-center gap-4">
+                <span class="flex items-center gap-1.5">
+                    <span class="w-2.5 h-2.5 rounded-sm bg-slate-900 border border-slate-600 inline-block"></span>
+                    <span>ลิมิตสวิตช์ยังไม่แตะ (NC ปกติ)</span>
+                </span>
+                <span class="flex items-center gap-1.5">
+                    <span class="w-2.5 h-2.5 rounded-sm bg-emerald-500 shadow-[0_0_6px_#10b981] inline-block"></span>
+                    <span class="text-emerald-400">ลิมิตสวิตช์ถูกกด (หยุดมอเตอร์)</span>
+                </span>
+            </div>
+            <div id="api-preview" class="font-mono text-[11px] sm:text-xs text-slate-500 bg-slate-900/60 px-3 py-1 rounded-lg border border-slate-800">
+                API ล่าสุด: <span class="text-sky-400">พร้อมทำงาน</span>
+            </div>
+        </div>
+
+        <!-- 4 Valve Cards Grid (Responsive: 4 cols on xl, 2 on md, 1 on mobile) -->
+        <main id="valves-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+            <!-- Cards are dynamically rendered by JS -->
+        </main>
+
+        <!-- Technical Reference Footer -->
+        <footer class="mt-8 bg-slate-900/50 border border-slate-800/80 rounded-2xl p-4 sm:p-5 text-xs text-slate-400">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                    <h3 class="font-semibold text-slate-300 mb-1 flex items-center gap-2">
+                        <i class="fa-solid fa-code text-sky-400"></i>
+                        โครงสร้าง API สำหรับเชื่อมต่อ ESP8266 (Web Server)
+                    </h3>
+                    <div class="flex flex-wrap gap-2 font-mono text-[11px] mt-1.5">
+                        <span class="bg-slate-950 border border-slate-800 px-2 py-1 rounded text-sky-300">GET /valve?id=1&cmd=open</span>
+                        <span class="bg-slate-950 border border-slate-800 px-2 py-1 rounded text-rose-300">GET /valve?id=1&cmd=close</span>
+                        <span class="bg-slate-950 border border-slate-800 px-2 py-1 rounded text-amber-300">GET /valve?id=1&cmd=stop</span>
+                        <span class="bg-slate-950 border border-slate-800 px-2 py-1 rounded text-emerald-300">GET /status</span>
+                    </div>
+                </div>
+                <div class="text-slate-500 text-[11px] leading-relaxed">
+                    <p>ออกแบบสำหรับงาน 3D Printed Gear Valve + Limit Switch 2 ตัว (COM/NC)</p>
+                    <p>ปุ่ม <span class="text-slate-300">Manual (กดค้าง)</span> รองรับทั้งเมาส์และหน้าจอสัมผัส (Touch)</p>
+                </div>
+            </div>
+        </footer>
+    </div>
+
+    <script>
+        /**
+         * ============================================================================
+         * Configuration & State Management
+         * ============================================================================
+         * Hardware Mapping Reference (Wemos D1 Mini + MCP23017 + 2x L298N):
+         * - Valve 1: L298N_1 (IN1=Close, IN2=Open), LS1=Closed, LS2=Opened
+         * - Valve 2: L298N_1 (IN3=Close, IN4=Open), LS3=Closed, LS4=Opened
+         * - Valve 3: L298N_2 (IN1=Close, IN2=Open), LS5=Closed, LS6=Opened
+         * - Valve 4: L298N_2 (IN3=Close, IN4=Open), LS7=Closed, LS8=Opened
+         */
+
+        // Default to Simulation Mode so it works seamlessly on GitHub Pages
+        let isDemoMode = true;
+        let espIpAddress = "192.168.1.100";
+        const FULL_TRAVEL_TIME_MS = 2000; // ~2 seconds for full 0% to 100% animation in Demo mode
+
+        // State for each of the 4 valves
+        const valves = [
+            {
+                id: 1,
+                name: "ก๊อกน้ำที่ 1",
+                driver: "L298N_1",
+                pins: "IN1 / IN2",
+                position: 0, // 0 = Closed (LS1 triggered), 100 = Open (LS2 triggered)
+                state: "closed", // 'closed' | 'open' | 'opening' | 'closing' | 'manual_open' | 'manual_close' | 'stopped'
+                ls1: true,  // Limit Switch 1 (ปิดสุด)
+                ls2: false, // Limit Switch 2 (เปิดสุด)
+                animFrame: null,
+                lastTimestamp: null
+            },
+            {
+                id: 2,
+                name: "ก๊อกน้ำที่ 2",
+                driver: "L298N_1",
+                pins: "IN3 / IN4",
+                position: 100,
+                state: "open",
+                ls1: false,
+                ls2: true,
+                animFrame: null,
+                lastTimestamp: null
+            },
+            {
+                id: 3,
+                name: "ก๊อกน้ำที่ 3",
+                driver: "L298N_2",
+                pins: "IN1 / IN2",
+                position: 0,
+                state: "closed",
+                ls1: true,
+                ls2: false,
+                animFrame: null,
+                lastTimestamp: null
+            },
+            {
+                id: 4,
+                name: "ก๊อกน้ำที่ 4",
+                driver: "L298N_2",
+                pins: "IN3 / IN4",
+                position: 50,
+                state: "stopped",
+                ls1: false,
+                ls2: false,
+                animFrame: null,
+                lastTimestamp: null
+            }
+        ];
+
+        /**
+         * ============================================================================
+         * ESP8266 Fetch API Layer
+         * ============================================================================
+         * When Demo Mode is OFF, these functions send HTTP GET requests to your
+         * ESP8266 Wemos D1 Mini web server.
+         */
+        async function sendValveCommand(valveId, cmd) {
+            // Update API preview badge in UI
+            const endpoint = `/valve?id=${valveId}&cmd=${cmd}`;
+            const previewEl = document.getElementById('api-preview');
+            if (previewEl) {
+                previewEl.innerHTML = `API ล่าสุด: <span class="text-sky-400">GET http://${espIpAddress}${endpoint}</span> ${isDemoMode ? '<span class="text-amber-400">(จำลอง)</span>' : ''}`;
+            }
+
+            if (isDemoMode) {
+                // In simulation mode, we don't perform actual network calls
+                return;
+            }
+
+            try {
+                // Real ESP8266 Endpoint:
+                // e.g. http://192.168.1.100/valve?id=1&cmd=open
+                //      http://192.168.1.100/valve?id=1&cmd=close
+                //      http://192.168.1.100/valve?id=1&cmd=stop
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+                const response = await fetch(`http://${espIpAddress}${endpoint}`, {
+                    method: 'GET',
+                    signal: controller.signal
+                });
+                clearTimeout(timeoutId);
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const data = await response.json();
+                console.log(`ESP8266 Response [${endpoint}]:`, data);
+                // If ESP8266 returns updated status, you can sync it here
+                if (data.status) {
+                    syncValveFromServer(valveId, data);
+                }
+            } catch (err) {
+                console.warn("ESP8266 connection error:", err.message);
+                showToast(`เชื่อมต่อ ESP8266 ไม่สำเร็จ (${endpoint})`, "error");
+            }
+        }
+
+        async function fetchAllStatusFromESP() {
+            if (isDemoMode) return;
+            try {
+                // Real ESP8266 Endpoint:
+                // GET http://192.168.1.100/status
+                // Expected JSON example:
+                // { "valves": [ { "id": 1, "ls1": true, "ls2": false, "position": 0, "state": "closed" }, ... ] }
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+                const response = await fetch(`http://${espIpAddress}/status`, {
+                    signal: controller.signal
+                });
+                clearTimeout(timeoutId);
+
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+
+                if (Array.isArray(data.valves)) {
+                    data.valves.forEach(sv => {
+                        const v = valves.find(item => item.id === sv.id);
+                        if (v) {
+                            v.ls1 = Boolean(sv.ls1);
+                            v.ls2 = Boolean(sv.ls2);
+                            if (typeof sv.position === 'number') v.position = sv.position;
+                            if (sv.state) v.state = sv.state;
+                            updateValveCardUI(v);
+                        }
+                    });
+                }
+                showToast("อัปเดตสถานะจาก ESP8266 สำเร็จ", "success");
+            } catch (err) {
+                showToast("ไม่สามารถดึงสถานะจาก ESP8266 ได้", "error");
+            }
+        }
+
+        /**
+         * ============================================================================
+         * UI Rendering
+         * ============================================================================
+         */
+        function renderAllValves() {
+            const grid = document.getElementById('valves-grid');
+            grid.innerHTML = '';
+
+            valves.forEach(valve => {
+                const card = document.createElement('div');
+                card.id = `valve-card-${valve.id}`;
+                card.className = "bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col justify-between transition-all duration-300 hover:border-slate-700";
+
+                card.innerHTML = `
+                    <!-- Card Header -->
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-lg font-bold text-white flex items-center gap-2">
+                                <span class="w-2.5 h-2.5 rounded-full bg-slate-600" id="header-dot-${valve.id}"></span>
+                                ${valve.name}
+                            </h2>
+                            <p class="text-[11px] font-mono text-slate-500 mt-0.5">${valve.driver} • ${valve.pins}</p>
+                        </div>
+                        <span id="state-badge-${valve.id}" class="text-xs font-medium px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                            ปิดอยู่
+                        </span>
+                    </div>
+
+                    <!-- Main Control Row (Strictly Left-to-Right: LS1 -> Close -> Open -> LS2) -->
+                    <div class="grid grid-cols-4 gap-2 items-stretch mb-5">
+                        <!-- 1. Left: Limit Switch 1 (Closed) -->
+                        <div id="ls1-${valve.id}" class="ls-inactive rounded-xl p-2 flex flex-col items-center justify-center text-center transition-all duration-300 min-h-[68px]" title="Limit Switch 1 (ปิดสุด)">
+                            <div class="led-dot mb-1.5"></div>
+                            <span class="text-[11px] font-bold leading-tight">LS1</span>
+                            <span class="text-[10px] opacity-80 leading-tight mt-0.5">ปิดสุด</span>
+                        </div>
+
+                        <!-- 2. Center-Left: Close Button -->
+                        <button onclick="handleAutoCommand(${valve.id}, 'close')" id="btn-close-${valve.id}"
+                            class="no-select rounded-xl bg-rose-600/90 hover:bg-rose-500 active:scale-95 text-white border border-rose-400/30 shadow-md shadow-rose-900/40 flex flex-col items-center justify-center gap-1 p-2 transition-all cursor-pointer min-h-[68px]">
+                            <i class="fa-solid fa-rotate-left text-base"></i>
+                            <span class="text-xs font-bold">ปิด</span>
+                        </button>
+
+                        <!-- 3. Center-Right: Open Button -->
+                        <button onclick="handleAutoCommand(${valve.id}, 'open')" id="btn-open-${valve.id}"
+                            class="no-select rounded-xl bg-sky-600/90 hover:bg-sky-500 active:scale-95 text-white border border-sky-400/30 shadow-md shadow-sky-900/40 flex flex-col items-center justify-center gap-1 p-2 transition-all cursor-pointer min-h-[68px]">
+                            <i class="fa-solid fa-rotate-right text-base"></i>
+                            <span class="text-xs font-bold">เปิด</span>
+                        </button>
+
+                        <!-- 4. Right: Limit Switch 2 (Opened) -->
+                        <div id="ls2-${valve.id}" class="ls-inactive rounded-xl p-2 flex flex-col items-center justify-center text-center transition-all duration-300 min-h-[68px]" title="Limit Switch 2 (เปิดสุด)">
+                            <div class="led-dot mb-1.5"></div>
+                            <span class="text-[11px] font-bold leading-tight">LS2</span>
+                            <span class="text-[10px] opacity-80 leading-tight mt-0.5">เปิดสุด</span>
+                        </div>
+                    </div>
+
+                    <!-- Valve Position Progress Bar -->
+                    <div class="mb-4 bg-slate-950/70 rounded-xl p-3 border border-slate-800/80">
+                        <div class="flex justify-between items-center text-xs mb-1.5">
+                            <span class="text-slate-400 font-medium">ตำแหน่งวาล์ว</span>
+                            <span id="pos-text-${valve.id}" class="font-mono font-bold text-sky-400">${Math.round(valve.position)}%</span>
+                        </div>
+                        <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden shadow-inner">
+                            <div id="pos-bar-${valve.id}" class="h-full rounded-full transition-all duration-75 progress-shimmer" style="width: ${valve.position}%"></div>
+                        </div>
+                        <div class="flex justify-between text-[10px] text-slate-600 mt-1 font-mono">
+                            <span>0% (ปิด)</span>
+                            <span>50%</span>
+                            <span>100% (เปิด)</span>
+                        </div>
+                    </div>
+
+                    <!-- Manual Press-and-Hold Control Row (INPUT_PULLUP simulation: กดติดปล่อยดับ) -->
+                    <div class="pt-3 border-t border-slate-800/80">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
+                                <i class="fa-solid fa-sliders text-amber-400"></i>
+                                โหมด Manual (กดติดปล่อยดับ)
+                            </span>
+                            <span class="text-[10px] text-slate-500">ปรับแรงดันน้ำ</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button id="manual-close-${valve.id}"
+                                class="no-select py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-rose-600/80 active:border-rose-400 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer">
+                                <span>◀ ปิด (กดค้าง)</span>
+                            </button>
+                            <button id="manual-open-${valve.id}"
+                                class="no-select py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-sky-600/80 active:border-sky-400 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer">
+                                <span>เปิด (กดค้าง) ▶</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+
+                grid.appendChild(card);
+
+                // Attach Press-and-Hold events (Mouse + Touch)
+                bindManualButton(`manual-close-${valve.id}`, valve.id, 'manual_close');
+                bindManualButton(`manual-open-${valve.id}`, valve.id, 'manual_open');
+
+                // Initial UI sync
+                updateValveCardUI(valve);
+            });
+        }
+
+        function bindManualButton(elementId, valveId, direction) {
+            const btn = document.getElementById(elementId);
+            if (!btn) return;
+
+            const startHold = (e) => {
+                e.preventDefault();
+                handleManualStart(valveId, direction);
+            };
+
+            const endHold = (e) => {
+                e.preventDefault();
+                handleManualStop(valveId);
+            };
+
+            // Mouse events
+            btn.addEventListener('mousedown', startHold);
+            btn.addEventListener('mouseup', endHold);
+            btn.addEventListener('mouseleave', () => {
+                const v = valves.find(item => item.id === valveId);
+                if (v && (v.state === 'manual_open' || v.state === 'manual_close')) {
+                    handleManualStop(valveId);
+                }
+            });
+
+            // Touch events (for mobile/tablet control)
+            btn.addEventListener('touchstart', startHold, { passive: false });
+            btn.addEventListener('touchend', endHold, { passive: false });
+            btn.addEventListener('touchcancel', endHold, { passive: false });
+        }
+
+        /**
+         * Updates the visual elements of a single Valve Card
+         */
+        function updateValveCardUI(valve) {
+            const ls1El = document.getElementById(`ls1-${valve.id}`);
+            const ls2El = document.getElementById(`ls2-${valve.id}`);
+            const stateBadge = document.getElementById(`state-badge-${valve.id}`);
+            const headerDot = document.getElementById(`header-dot-${valve.id}`);
+            const posText = document.getElementById(`pos-text-${valve.id}`);
+            const posBar = document.getElementById(`pos-bar-${valve.id}`);
+
+            if (!ls1El || !ls2El) return;
+
+            // Update LS1 (Closed Limit Switch)
+            if (valve.ls1) {
+                ls1El.classList.remove('ls-inactive');
+                ls1El.classList.add('ls-active');
+            } else {
+                ls1El.classList.remove('ls-active');
+                ls1El.classList.add('ls-inactive');
+            }
+
+            // Update LS2 (Opened Limit Switch)
+            if (valve.ls2) {
+                ls2El.classList.remove('ls-inactive');
+                ls2El.classList.add('ls-active');
+            } else {
+                ls2El.classList.remove('ls-active');
+                ls2El.classList.add('ls-inactive');
+            }
+
+            // Update Progress Bar
+            const clampedPos = Math.max(0, Math.min(100, valve.position));
+            posText.textContent = `${Math.round(clampedPos)}%`;
+            posBar.style.width = `${clampedPos}%`;
+
+            // Update State Label & Colors
+            stateBadge.classList.remove('motor-running', 'text-emerald-400', 'border-emerald-500/40', 'bg-emerald-500/10', 'text-sky-400', 'border-sky-500/40', 'bg-sky-500/10', 'text-rose-400', 'border-rose-500/40', 'bg-rose-500/10', 'text-amber-400', 'border-amber-500/40', 'bg-amber-500/10', 'text-slate-300', 'border-slate-700', 'bg-slate-950');
+            headerDot.className = "w-2.5 h-2.5 rounded-full";
+
+            switch (valve.state) {
+                case 'closed':
+                    stateBadge.textContent = "ปิดอยู่";
+                    stateBadge.classList.add('text-slate-300', 'border-slate-700', 'bg-slate-950');
+                    headerDot.classList.add('bg-emerald-500');
+                    break;
+                case 'open':
+                    stateBadge.textContent = "เปิดอยู่";
+                    stateBadge.classList.add('text-emerald-400', 'border-emerald-500/40', 'bg-emerald-500/10');
+                    headerDot.classList.add('bg-emerald-400', 'shadow-[0_0_8px_#34d399]');
+                    break;
+                case 'opening':
+                    stateBadge.textContent = "กำลังเปิด...";
+                    stateBadge.classList.add('text-sky-400', 'border-sky-500/40', 'bg-sky-500/10', 'motor-running');
+                    headerDot.classList.add('bg-sky-400', 'animate-ping');
+                    break;
+                case 'closing':
+                    stateBadge.textContent = "กำลังปิด...";
+                    stateBadge.classList.add('text-rose-400', 'border-rose-500/40', 'bg-rose-500/10', 'motor-running');
+                    headerDot.classList.add('bg-rose-400', 'animate-ping');
+                    break;
+                case 'manual_open':
+                case 'manual_close':
+                    stateBadge.textContent = "โหมด Manual";
+                    stateBadge.classList.add('text-amber-400', 'border-amber-500/40', 'bg-amber-500/10', 'motor-running');
+                    headerDot.classList.add('bg-amber-400', 'animate-pulse');
+                    break;
+                default:
+                    stateBadge.textContent = "หยุดกลางทาง";
+                    stateBadge.classList.add('text-slate-300', 'border-slate-700', 'bg-slate-950');
+                    headerDot.classList.add('bg-amber-500');
+                    break;
+            }
+        }
+
+        /**
+         * ============================================================================
+         * Valve Motor Control & Simulation Logic
+         * ============================================================================
+         */
+        function stopValveAnimation(valve) {
+            if (valve.animFrame) {
+                cancelAnimationFrame(valve.animFrame);
+                valve.animFrame = null;
+            }
+            valve.lastTimestamp = null;
+        }
+
+        function handleAutoCommand(valveId, cmd) {
+            const valve = valves.find(v => v.id === valveId);
+            if (!valve) return;
+
+            // Cancel any running animation first
+            stopValveAnimation(valve);
+
+            // Send HTTP GET request to ESP8266 (or log in Demo mode)
+            sendValveCommand(valveId, cmd);
+
+            if (cmd === 'open') {
+                if (valve.ls2) {
+                    showToast(`${valve.name} เปิดสุดแล้ว (LS2 ทำงานอยู่)`, "info");
+                    return;
+                }
+                valve.state = 'opening';
+                valve.ls1 = false;
+                updateValveCardUI(valve);
+                runValveSimulation(valve, 1, true);
+            } else if (cmd === 'close') {
+                if (valve.ls1) {
+                    showToast(`${valve.name} ปิดสุดแล้ว (LS1 ทำงานอยู่)`, "info");
+                    return;
+                }
+                valve.state = 'closing';
+                valve.ls2 = false;
+                updateValveCardUI(valve);
+                runValveSimulation(valve, -1, true);
+            }
+        }
+
+        function handleManualStart(valveId, direction) {
+            const valve = valves.find(v => v.id === valveId);
+            if (!valve) return;
+
+            stopValveAnimation(valve);
+
+            const cmd = direction === 'manual_open' ? 'open' : 'close';
+            sendValveCommand(valveId, cmd);
+
+            if (direction === 'manual_open' && valve.ls2) {
+                return; // Limit switch prevents over-travel
+            }
+            if (direction === 'manual_close' && valve.ls1) {
+                return;
+            }
+
+            valve.state = direction;
+            if (direction === 'manual_open') valve.ls1 = false;
+            if (direction === 'manual_close') valve.ls2 = false;
+            updateValveCardUI(valve);
+
+            runValveSimulation(valve, direction === 'manual_open' ? 1 : -1, false);
+        }
+
+        function handleManualStop(valveId) {
+            const valve = valves.find(v => v.id === valveId);
+            if (!valve) return;
+
+            stopValveAnimation(valve);
+            sendValveCommand(valveId, 'stop');
+
+            if (valve.position <= 0) {
+                valve.position = 0;
+                valve.ls1 = true;
+                valve.ls2 = false;
+                valve.state = 'closed';
+            } else if (valve.position >= 100) {
+                valve.position = 100;
+                valve.ls1 = false;
+                valve.ls2 = true;
+                valve.state = 'open';
+            } else {
+                valve.state = 'stopped';
+            }
+            updateValveCardUI(valve);
+        }
+
+        /**
+         * Smoothly animates valve position over ~2 seconds in Simulation Mode
+         * direction: +1 (opening), -1 (closing)
+         */
+        function runValveSimulation(valve, direction, isAuto) {
+            const step = (timestamp) => {
+                if (!valve.lastTimestamp) {
+                    valve.lastTimestamp = timestamp;
+                }
+                const deltaMs = timestamp - valve.lastTimestamp;
+                valve.lastTimestamp = timestamp;
+
+                const deltaPos = (deltaMs / FULL_TRAVEL_TIME_MS) * 100 * direction;
+                valve.position += deltaPos;
+
+                // Check Limit Switch 2 (Fully Open)
+                if (valve.position >= 100) {
+                    valve.position = 100;
+                    valve.ls2 = true;
+                    valve.ls1 = false;
+                    valve.state = 'open';
+                    stopValveAnimation(valve);
+                    updateValveCardUI(valve);
+                    if (isAuto) showToast(`${valve.name}: แตะ LS2 (เปิดสุดแล้ว)`, "success");
+                    return;
+                }
+
+                // Check Limit Switch 1 (Fully Closed)
+                if (valve.position <= 0) {
+                    valve.position = 0;
+                    valve.ls1 = true;
+                    valve.ls2 = false;
+                    valve.state = 'closed';
+                    stopValveAnimation(valve);
+                    updateValveCardUI(valve);
+                    if (isAuto) showToast(`${valve.name}: แตะ LS1 (ปิดสุดแล้ว)`, "success");
+                    return;
+                }
+
+                updateValveCardUI(valve);
+                valve.animFrame = requestAnimationFrame(step);
+            };
+
+            valve.animFrame = requestAnimationFrame(step);
+        }
+
+        /**
+         * Emergency STOP ALL Valves
+         */
+        function emergencyStopAll() {
+            valves.forEach(v => {
+                stopValveAnimation(v);
+                sendValveCommand(v.id, 'stop');
+                if (v.ls1) {
+                    v.state = 'closed';
+                } else if (v.ls2) {
+                    v.state = 'open';
+                } else {
+                    v.state = 'stopped';
+                }
+                updateValveCardUI(v);
+            });
+            showToast("ส่งคำสั่งหยุดมอเตอร์ทั้งหมด (STOP ALL) แล้ว", "error");
+        }
+
+        /**
+         * ============================================================================
+         * Header Controls & Utility Helpers
+         * ============================================================================
+         */
+        function toggleConnectionMode() {
+            isDemoMode = !isDemoMode;
+            const btn = document.getElementById('mode-toggle-btn');
+            const dot = document.getElementById('status-dot');
+            const label = document.getElementById('mode-label');
+
+            if (isDemoMode) {
+                btn.className = "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-all duration-200 cursor-pointer bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20";
+                dot.className = "w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse";
+                label.textContent = "โหมดจำลอง (Demo)";
+                showToast("สลับเป็นโหมดจำลอง (Demo Simulation)", "info");
+            } else {
+                espIpAddress = document.getElementById('esp-ip-input').value.trim() || "192.168.1.100";
+                btn.className = "flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-all duration-200 cursor-pointer bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20";
+                dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
+                label.textContent = "เชื่อมต่อจริง (Online)";
+                showToast(`พร้อมส่งคำสั่งไปยัง ${espIpAddress}`, "success");
+                fetchAllStatusFromESP();
+            }
+        }
+
+        function saveAndTestIP() {
+            const input = document.getElementById('esp-ip-input');
+            espIpAddress = input.value.trim() || "192.168.1.100";
+            if (isDemoMode) {
+                showToast(`บันทึก IP: ${espIpAddress} (เปิดโหมดเชื่อมต่อจริงเพื่อทดสอบ)`, "info");
+            } else {
+                fetchAllStatusFromESP();
+            }
+        }
+
+        function showToast(message, type = "info") {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+
+            const toast = document.createElement('div');
+            const colors = {
+                success: "bg-emerald-950/95 border-emerald-500/50 text-emerald-200",
+                error: "bg-rose-950/95 border-rose-500/50 text-rose-200",
+                info: "bg-slate-900/95 border-sky-500/50 text-sky-200"
+            };
+            const icons = {
+                success: "fa-circle-check text-emerald-400",
+                error: "fa-triangle-exclamation text-rose-400",
+                info: "fa-circle-info text-sky-400"
+            };
+
+            toast.className = `flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-2xl text-xs sm:text-sm backdrop-blur-md transition-all duration-300 transform translate-y-2 opacity-0 pointer-events-auto ${colors[type] || colors.info}`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info}"></i><span>${message}</span>`;
+
+            container.appendChild(toast);
+
+            // Animate in
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            // Remove after 2.8 seconds
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 2800);
+        }
+
+        // Initialize Dashboard on load
+        window.addEventListener('DOMContentLoaded', () => {
+            renderAllValves();
+        });
+    </script>
+</body>
+</html>
